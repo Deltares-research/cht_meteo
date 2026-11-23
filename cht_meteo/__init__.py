@@ -9,11 +9,11 @@ __version__ = "0.3.1"
 
 from cht_meteo.coamps_tc_forecast_s3 import MeteoDatasetCOAMPSTCForecastS3
 from cht_meteo.database import MeteoDatabase
-from cht_meteo.dataset import MeteoDataset
+from cht_meteo.dataset import DownloadCancelled, MeteoDataset
 from cht_meteo.gfs_anl_0p50 import MeteoDatasetGFSAnalysis0p50
 from cht_meteo.gfs_forecast_0p25 import MeteoDatasetGFSForecast0p25
 
-__all__ = ["MeteoDatabase"]
+__all__ = ["DownloadCancelled", "MeteoDatabase", "MeteoDataset"]
 
 
 def dataset(
