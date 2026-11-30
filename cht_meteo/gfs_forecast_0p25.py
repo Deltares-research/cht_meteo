@@ -9,7 +9,7 @@ import xarray as xr
 from siphon.catalog import TDSCatalog
 from xarray.backends import NetCDF4DataStore
 
-from .dataset import MeteoDataset
+from .dataset import MeteoDataset, normalize_lon_range
 
 
 class MeteoDatasetGFSForecast0p25(MeteoDataset):
@@ -103,6 +103,10 @@ class MeteoDatasetGFSForecast0p25(MeteoDataset):
 
         param_list = ["wind", "barometric_pressure", "precipitation"]
 
+        # The server wraps the longitudes itself as long as east > west, so a
+        # range across the dateline such as [170, -170] is requested as [170, 190]
+        lon_range = normalize_lon_range(self.lon_range)
+
         ds = xr.Dataset()
 
         # Loop through requested parameters
@@ -112,8 +116,8 @@ class MeteoDatasetGFSForecast0p25(MeteoDataset):
                 query.lonlat_box(
                     north=self.lat_range[1],
                     south=self.lat_range[0],
-                    east=self.lon_range[1],
-                    west=self.lon_range[0],
+                    east=lon_range[1],
+                    west=lon_range[0],
                 ).time_range(time_range[0], time_range[1]).vertical_level(10.0)
                 query.variables(
                     "u-component_of_wind_height_above_ground",
@@ -180,8 +184,8 @@ class MeteoDatasetGFSForecast0p25(MeteoDataset):
                 query.lonlat_box(
                     north=self.lat_range[1],
                     south=self.lat_range[0],
-                    west=self.lon_range[0],
-                    east=self.lon_range[1],
+                    west=lon_range[0],
+                    east=lon_range[1],
                 ).time_range(time_range[0], time_range[1])
                 query.variables(var_name)
                 ncss_data = ncss.get_data(query)
@@ -215,6 +219,10 @@ class MeteoDatasetGFSForecast0p25(MeteoDataset):
                         v = v * fac
 
                     ds[param] = xr.DataArray(v, dims=("time", "lat", "lon"))
+
+        # The server counts longitudes from 0 (e.g. 359 to 361 for a request of
+        # -1 to 1): express them in the convention of the requested range
+        ds = self.clip_lon(ds)
 
         write2nc(ds, self.name, os.path.join(self.path, cycle_name))
 
