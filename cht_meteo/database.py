@@ -43,9 +43,11 @@ class MeteoDatabase:
         """
         return [
             "gfs_forecast_0p25",
+            "gfs_forecast_0p25_ncar_archive",
             "gfs_analysis_0p50",
-            "coamps_tc_forecast",
             "ecmwf_forecast_0p25",
+            "era5_reanalysis_0p25",
+            "coamps_tc_forecast",
             "matroos",
             "custom",
         ]
@@ -84,6 +86,14 @@ class MeteoDatabase:
             The newly created and registered dataset.
         """
         dataset_path = os.path.join(self.path, dataset_name)
+
+        # Definition of the dataset as in the TOML file (written back by
+        # write_datasets)
+        entry = {"name": dataset_name, "source": source_name}
+        for key, value in kwargs.items():
+            key = {"lon_range": "x_range", "lat_range": "y_range"}.get(key, key)
+            if value is not None:
+                entry[key] = list(value) if isinstance(value, tuple) else value
 
         if source_name is not None:
             if source_name == "coamps_tc_forecast":
@@ -144,9 +154,57 @@ class MeteoDatabase:
             md = MeteoDataset(name=dataset_name, path=dataset_path, **kwargs)
 
         # Add to database
+        md.database_entry = entry
         self.dataset[dataset_name] = md
 
         return md
+
+    def remove_dataset(self, dataset_name: str, delete_files: bool = False) -> None:
+        """Remove a dataset from the database.
+
+        Parameters
+        ----------
+        dataset_name : str
+            Name of the dataset.
+        delete_files : bool, optional
+            Also delete the folder with the downloaded data of the dataset.
+        """
+        md = self.dataset.pop(dataset_name)
+        if delete_files and md.path and os.path.isdir(md.path):
+            import shutil
+
+            shutil.rmtree(md.path)
+
+    def write_datasets(self, filename: str | None = None) -> None:
+        """Write the dataset definitions to a TOML file.
+
+        Writes the name, source, ``x_range``/``y_range``, ``tau`` and any other
+        options each dataset was added with, so that :meth:`read_datasets`
+        recreates the same database.
+
+        Parameters
+        ----------
+        filename : str, optional
+            Path to the TOML file.  Defaults to
+            ``<self.path>/meteo_database.toml``.
+        """
+        if filename is None:
+            filename = os.path.join(self.path, "meteo_database.toml")
+        folder = os.path.dirname(filename)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        entries = []
+        for name, md in self.dataset.items():
+            entry = getattr(md, "database_entry", None)
+            if entry is None:
+                entry = {"name": name, "source": md.source_name or None}
+                if md.lon_range is not None:
+                    entry["x_range"] = list(md.lon_range)
+                if md.lat_range is not None:
+                    entry["y_range"] = list(md.lat_range)
+            entries.append({k: v for k, v in entry.items() if v is not None})
+        with open(filename, "w") as f:
+            toml.dump({"meteo_dataset": entries}, f)
 
     def read_datasets(self, filename: str | None = None) -> None:
         """Populate the database from a TOML configuration file.
@@ -157,10 +215,9 @@ class MeteoDatabase:
             Path to the TOML file.  Defaults to
             ``<self.path>/meteo_database.toml``.
 
-        Raises
-        ------
-        None
-            Prints an error message and returns early if the file is missing.
+        Notes
+        -----
+        A missing file is not an error: the database stays empty.
         """
 
         if filename is None:
@@ -168,32 +225,29 @@ class MeteoDatabase:
         else:
             self.path = os.path.dirname(filename)
 
-        # Check if the file exists
+        # No file yet: the database is empty (write_datasets creates it)
         if not os.path.exists(filename):
-            print(
-                f"Error while reading meteo database : file {filename} does not exist"
-            )
             return
 
         # Read the toml file
         with open(filename) as f:
             contents = toml.load(f)
 
-        dataset_list = contents["meteo_dataset"]
+        dataset_list = contents.get("meteo_dataset", [])
         # Loop through datasets and add them to the database
         for meteo_dataset in dataset_list:
             # pop most common variables from dict, rest is parsed through kwargs
             dataset_name = meteo_dataset.pop("name")
-            source_name = meteo_dataset.pop("source")
+            source_name = meteo_dataset.pop("source", None)
             lon_range = meteo_dataset.pop("x_range", None)
             lat_range = meteo_dataset.pop("y_range", None)
-            tau = meteo_dataset.pop("tau", 0)
 
+            # tau (and any other option) is passed on only when it is in the
+            # file, so that write_datasets writes back the same definition
             self.add_dataset(
                 dataset_name=dataset_name,
                 source_name=source_name,
                 lon_range=lon_range,
                 lat_range=lat_range,
-                tau=tau,
                 **meteo_dataset,
             )

@@ -20,6 +20,14 @@ from cht_meteo.dataset_to_delft3d import write_to_delft3d_ascii, write_to_delft3
 from cht_meteo.dataset_to_json_wind import write_wind_to_json
 
 
+class DownloadCancelled(BaseException):
+    """Raised when the progress callback of a download asks to stop.
+
+    Derived from ``BaseException`` (like ``KeyboardInterrupt``) so that the
+    broad ``except Exception`` blocks in the download code do not swallow it.
+    """
+
+
 class MeteoDataset:
     """Container for a gridded meteorological dataset.
 
@@ -167,26 +175,84 @@ class MeteoDataset:
         if "precipitation" in self.ds:
             self.ds["precipitation"][:, :, :] = pr
 
-    def download(self, time_range: list, **kwargs) -> None:
+    def download(self, time_range: list, progress=None, **kwargs) -> None:
         """Download data for the given time range.
 
         Parameters
         ----------
         time_range : list of datetime
             ``[start, end]`` time interval to download.
+        progress : callable, optional
+            ``progress(done, total, text, warning) -> bool``, called before
+            each step (forecast cycle or analysis time) and after each
+            warning; ``warning`` is the latest warning or ``None``. Returning
+            ``False`` stops the download with :class:`DownloadCancelled`.
         **kwargs
             Forwarded to :meth:`download_forecast` or
             :meth:`download_analysis`.
+
+        Raises
+        ------
+        DownloadCancelled
+            If ``progress`` returned ``False``. Files that were completed are
+            kept.
+
+        Notes
+        -----
+        Problems that do not stop the download (e.g. a file that could not be
+        read) are collected in ``self.download_warnings``.
         """
         # Make path
         os.makedirs(self.path, exist_ok=True)
 
-        if self.source_type == "forecast":
-            # Download forecast from cycles
-            self.download_forecast(time_range, **kwargs)
-        else:
-            # Download analysis
-            self.download_analysis(time_range, **kwargs)
+        self._progress = progress
+        self._progress_state = (0, 1, f"Downloading {self.name} ...")
+        self.download_warnings = []
+        try:
+            if self.source_type == "forecast":
+                # Download forecast from cycles
+                self.download_forecast(time_range, **kwargs)
+            else:
+                # Download analysis
+                self.download_analysis(time_range, **kwargs)
+        finally:
+            self._progress = None
+
+    def report_progress(self, done: int, total: int, text: str) -> None:
+        """Report download progress (see :meth:`download`).
+
+        Raises
+        ------
+        DownloadCancelled
+            If the progress callback asks to stop.
+        """
+        print(text)
+        self._progress_state = (done, total, text)
+        self._call_progress()
+
+    def report_warning(self, message: str) -> None:
+        """Report a problem that does not stop the download (see :meth:`download`).
+
+        Raises
+        ------
+        DownloadCancelled
+            If the progress callback asks to stop.
+        """
+        print(message)
+        if not hasattr(self, "download_warnings"):
+            self.download_warnings = []
+        self.download_warnings.append(message)
+        self._call_progress()
+
+    def _call_progress(self) -> None:
+        progress = getattr(self, "_progress", None)
+        if progress is None:
+            return
+        done, total, text = self._progress_state
+        warnings = getattr(self, "download_warnings", None)
+        warning = warnings[-1] if warnings else None
+        if progress(done, total, text, warning) is False:
+            raise DownloadCancelled(f"Download of {self.name} cancelled")
 
     def download_forecast(self, time_range: list, **kwargs) -> None:
         """Download all forecast cycles that cover the requested time range.
@@ -266,9 +332,11 @@ class MeteoDataset:
 
         # Loop through all cycle times
         for it, t in enumerate(cycle_times):
-            print(
-                f"Downloading {it + 1} of {len(cycle_times)} - cycle : "
-                f"{t.strftime('%Y%m%d_%Hz')}"
+            self.report_progress(
+                it,
+                len(cycle_times),
+                f"Downloading {self.name}: cycle {t.strftime('%Y-%m-%d %Hz')} "
+                f"({it + 1} of {len(cycle_times)})",
             )
             try:
                 if it < len(cycle_times) - 1:
@@ -281,10 +349,13 @@ class MeteoDataset:
                 else:
                     self.download_forecast_cycle(cycle_time=t, **kwargs)
             except Exception as e:
-                print(
-                    f"Error downloading data from dataset {self.name} - cycle : {t.strftime('%Y%m%d_%Hz')}"
+                self.report_warning(
+                    f"Cycle {t.strftime('%Y-%m-%d %Hz')} failed: {_short_error(e)}"
                 )
-                print(e)
+        if cycle_times:
+            self.report_progress(
+                len(cycle_times), len(cycle_times), f"Downloading {self.name}: done"
+            )
 
     def download_analysis(self, time_range: list, **kwargs) -> None:
         """Download analysis or reanalysis data for the requested time range.
@@ -322,17 +393,23 @@ class MeteoDataset:
                 try:
                     self.download_analysis_times(rtimes)
                 except Exception as e:
-                    print(f"Error downloading data from dataset {self.name}")
-                    print(e)
+                    self.report_warning(
+                        f"Error downloading data from dataset {self.name}: "
+                        f"{_short_error(e)}"
+                    )
             else:
-                print("Requested meteo data already available")
+                self.report_progress(1, 1, "Requested meteo data already available")
 
         elif hasattr(self, "download_reanalysis"):  # e.g. era5_reanalysis_0p25
+            self.report_progress(0, 1, f"Downloading {self.name} ...")
             try:
                 self.download_reanalysis(time_range, **kwargs)
             except Exception as e:
-                print(f"Error downloading data from dataset {self.name}")
-                print(e)
+                self.report_warning(
+                    f"Error downloading data from dataset {self.name}: "
+                    f"{_short_error(e)}"
+                )
+            self.report_progress(1, 1, f"Downloading {self.name}: done")
 
     def collect(self, time_range: list, **kwargs) -> xr.Dataset:
         """Merge per-cycle netCDF files into a single in-memory xarray Dataset.
@@ -1190,3 +1267,10 @@ def get_buffered_slice(
         len(coord_array) - 1,
     )
     return slice(coord_array[idx_min], coord_array[idx_max])
+
+
+def _short_error(e: BaseException, n: int = 200) -> str:
+    """First line of an exception message, at most ``n`` characters."""
+    text = str(e).strip().splitlines()
+    text = text[0] if text else type(e).__name__
+    return text if len(text) <= n else text[: n - 3] + "..."

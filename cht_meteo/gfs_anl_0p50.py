@@ -6,7 +6,7 @@ from datetime import datetime
 import numpy as np
 import xarray as xr
 
-from .dataset import MeteoDataset
+from .dataset import MeteoDataset, _short_error
 
 
 class MeteoDatasetGFSAnalysis0p50(MeteoDataset):
@@ -53,9 +53,13 @@ class MeteoDatasetGFSAnalysis0p50(MeteoDataset):
             lon_range = (360.0 + lon_range[0], 360.0 + lon_range[1])
 
         icont = False
+        ntimes = len(requested_times)
 
         # Get lat,lon
         for it, time in enumerate(requested_times):
+            self.report_progress(
+                0, ntimes, f"Connecting to NCEI THREDDS ({time:%Y-%m-%d %H:%M}) ..."
+            )
             try:
                 h = requested_times[it].hour
                 month_string = requested_times[it].strftime("%Y%m")
@@ -141,19 +145,26 @@ class MeteoDatasetGFSAnalysis0p50(MeteoDataset):
                 break
 
             except Exception as e:
-                print(e)
                 # Try another time
-                print(f"Could not read {full_url} !")
+                self.report_warning(f"Could not read {name}: {_short_error(e)}")
 
         if not icont:
             # Could not find any data
-            print("Could not find any data in requested range !")
+            self.report_warning(
+                "Could not find any GFS analysis data in the requested period "
+                "(NCEI server not available?)"
+            )
             return
 
         r0 = np.zeros((np.size(lat), np.size(lon)))
 
         # Let's try to parallelize this
         for it, time in enumerate(requested_times):
+            self.report_progress(
+                it,
+                ntimes,
+                f"Downloading {self.name}: {time:%Y-%m-%d %H:%M} ({it + 1} of {ntimes})",
+            )
             # Make new xarray dataset
             ds = xr.Dataset()
             ds["lon"] = xr.DataArray(lon, dims=("lon"))
@@ -216,15 +227,19 @@ class MeteoDatasetGFSAnalysis0p50(MeteoDataset):
                 try:
                     print(f"{name} : {param}")
                     ds0 = None
-                    for iattempt in range(10):
+                    nattempts = 3
+                    for iattempt in range(nattempts):
                         try:
                             ds0 = xr.open_dataset(url + name)
                             if iattempt > 0:
                                 print(f"Success at attempt no {iattempt + 1}")
                             break
-                        except Exception:
+                        except Exception as e:
                             # Try again
-                            pass
+                            self.report_warning(
+                                f"{name} ({param}): attempt {iattempt + 1} of "
+                                f"{nattempts} failed: {_short_error(e)}"
+                            )
 
                     if ds0:
                         if param == "wind":
@@ -268,10 +283,22 @@ class MeteoDatasetGFSAnalysis0p50(MeteoDataset):
                         ds0.close()
 
                     else:
-                        print("Could not get data ...")
+                        self.report_warning(f"No {param} for {time:%Y-%m-%d %H:%M}")
 
-                except Exception:
-                    print("Could not download data")
+                except Exception as e:
+                    self.report_warning(
+                        f"Could not download {param} for {time:%Y-%m-%d %H:%M}: "
+                        f"{_short_error(e)}"
+                    )
+
+            if not ds.data_vars:
+                # Nothing downloaded: do not write a file, otherwise this time
+                # would count as available at the next download
+                self.report_warning(
+                    f"No data for {time:%Y-%m-%d %H:%M}, nothing written"
+                )
+                ds.close()
+                continue
 
             # Write to netcdf file
             ds.to_netcdf(
@@ -280,3 +307,5 @@ class MeteoDatasetGFSAnalysis0p50(MeteoDataset):
                 )
             )
             ds.close()
+
+        self.report_progress(ntimes, ntimes, f"Downloading {self.name}: done")
