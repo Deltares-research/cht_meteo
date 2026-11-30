@@ -173,3 +173,33 @@ def test_lon_window_selects_only_needed_columns():
     ds = make_dataset(GLOBAL_0_360).ds
     out = lon_window(ds, 170.0, 190.0)
     assert out.sizes["lon"] <= (190.0 - 170.0) / 0.25 + 1 + 2 * 2
+
+
+def test_cut_out_with_subsets_covers_range():
+    """The output grid of a dataset with subsets reaches the east and north bounds."""
+    lon = np.arange(0.0, 20.01, 0.25)
+    dataset = make_dataset(lon)
+    dataset.subset = [make_dataset(lon)]
+    out = dataset.cut_out(lon_range=[5.1, 9.9], lat_range=[-5.1, 4.9])
+    assert out.ds.lon.values[0] <= 5.1 and out.ds.lon.values[-1] >= 9.9
+    assert out.ds.lat.values[0] <= -5.1 and out.ds.lat.values[-1] >= 4.9
+
+
+def test_interpolate_grid_with_both_seam_ends():
+    """A global grid that includes both 0 and 360 interpolates across the seam."""
+    dataset = make_dataset(np.arange(0.0, 360.01, 0.25))
+    x = np.array([359.9, 0.1, -0.1, 180.0])
+    y = np.zeros(4)
+    v = dataset.interpolate_variable("barometric_pressure", TIMES[0], x, y)
+    np.testing.assert_allclose(v, pressure(x, y), rtol=1e-6)
+
+
+def test_lon_window_clips_regional_data():
+    """Regional data wider than the window is cut to the window plus the buffer."""
+    ds = make_dataset(np.arange(0.0, 100.01, 0.25)).ds
+    out = lon_window(ds, -10.0, 10.0)
+    lon = out["lon"].to_numpy()
+    assert lon[0] == 0.0 and lon[-1] == pytest.approx(10.5)
+    out = lon_window(ds, 20.0, 30.0)
+    lon = out["lon"].to_numpy()
+    assert lon[0] == pytest.approx(19.5) and lon[-1] == pytest.approx(30.5)

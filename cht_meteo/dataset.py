@@ -771,8 +771,10 @@ class MeteoDataset:
                 print("Error: cut-out is empty with given x_range and y_range")
                 return
 
-            x = x[ix0:ix1]
-            y = y[it0:it1]
+            # Include the first coordinate at or above the east/north bound, so
+            # that the cut-out covers the requested range
+            x = x[ix0 : ix1 + 1]
+            y = y[it0 : it1 + 1]
 
         # Option 3
         elif (
@@ -1091,8 +1093,10 @@ class MeteoDataset:
             values = da.to_numpy()[:]
             xs = xg
             if self.crs.is_geographic:
-                if is_global_lon(x):
+                dlon = np.median(np.diff(x)) if x.size > 1 else 0.0
+                if is_global_lon(x) and x[-1] < x[0] + 360.0 - 0.5 * dlon:
                     # Close the seam between the last and the first longitude
+                    # (unless the grid already has it, e.g. 0 to 360)
                     x = np.append(x, x[0] + 360.0)
                     values = np.concatenate([values, values[:, :1]], axis=1)
                 # Express the target longitudes in the convention of this grid
@@ -1433,7 +1437,8 @@ def lon_window(ds: xr.Dataset, west: float, east: float, buffer: int = 2) -> xr.
     For a global dataset the longitudes are wrapped around (e.g. a 0-360 grid
     cut to ``[-10, 10]`` or ``[170, 190]``), keeping *buffer* extra cells on
     each side. A regional dataset is shifted by 360 degrees when that makes it
-    overlap the window better (e.g. a 0-360 grid used with ``[-190, -170]``).
+    overlap the window better (e.g. a 0-360 grid used with ``[-190, -170]``),
+    and cut to the window plus *buffer* cells on each side.
 
     Parameters
     ----------
@@ -1444,7 +1449,7 @@ def lon_window(ds: xr.Dataset, west: float, east: float, buffer: int = 2) -> xr.
     east : float
         Eastern longitude of the window (larger than *west*).
     buffer : int, optional
-        Number of extra cells on each side for a global dataset. Default ``2``.
+        Number of extra cells on each side of the window. Default ``2``.
 
     Returns
     -------
@@ -1483,8 +1488,19 @@ def lon_window(ds: xr.Dataset, west: float, east: float, buffer: int = 2) -> xr.
     }
     k = max(overlaps, key=overlaps.get)
     if k != 0 and overlaps[k] > overlaps[0]:
-        ds = ds.assign_coords(lon=lon + 360.0 * k)
-    return ds
+        lon = lon + 360.0 * k
+        ds = ds.assign_coords(lon=lon)
+    # Keep the window plus *buffer* cells on each side (as for a global dataset)
+    idx = np.where((lon >= west) & (lon <= east))[0]
+    if idx.size == 0:
+        # No grid points inside the window: keep the cells around it
+        i0 = max(int(np.searchsorted(lon, west)) - 1, 0)
+        i1 = min(int(np.searchsorted(lon, east)), lon.size - 1)
+    else:
+        i0, i1 = idx[0], idx[-1]
+    i0 = max(i0 - buffer, 0)
+    i1 = min(i1 + buffer, lon.size - 1)
+    return ds.isel(lon=slice(i0, i1 + 1))
 
 
 def _short_error(e: BaseException, n: int = 200) -> str:
