@@ -238,7 +238,7 @@ class MeteoDatabase:
         for meteo_dataset in dataset_list:
             # pop most common variables from dict, rest is parsed through kwargs
             dataset_name = meteo_dataset.pop("name")
-            source_name = meteo_dataset.pop("source")
+            source_name = meteo_dataset.pop("source", None)
             lon_range = meteo_dataset.pop("x_range", None)
             lat_range = meteo_dataset.pop("y_range", None)
 

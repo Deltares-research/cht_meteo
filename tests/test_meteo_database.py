@@ -2,7 +2,7 @@
 
 import os
 
-from cht_meteo import MeteoDatabase
+from cht_meteo import MeteoDatabase, MeteoDataset
 
 
 def test_missing_file_gives_empty_database(tmp_path):
@@ -41,6 +41,25 @@ def test_write_read_roundtrip(tmp_path):
 
     # Writing again gives the same file
     before = toml_file.read_text()
+    db2.write_datasets()
+    assert toml_file.read_text() == before
+
+
+def test_generic_dataset_write_read_roundtrip(tmp_path):
+    db = MeteoDatabase(path=str(tmp_path))
+    db.add_dataset("generic", None, lon_range=[-5.0, 10.0])
+    db.write_datasets()
+
+    toml_file = tmp_path / "meteo_database.toml"
+    before = toml_file.read_text()
+    assert "source" not in before
+
+    db2 = MeteoDatabase(path=str(tmp_path))
+    db2.read_datasets()
+    md = db2.dataset["generic"]
+    assert type(md) is MeteoDataset
+    assert md.database_entry["source"] is None
+
     db2.write_datasets()
     assert toml_file.read_text() == before
 
